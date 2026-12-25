@@ -1,0 +1,12 @@
+{
+  "apps": [
+    {"names":["واتساب للاعمال","واتساب بزنس","واتساب للشغل","واتساب بيزنس"],"package":"com.whatsapp.w4b"},
+    {"names":["واتساب"],"package":"com.whatsapp"},
+    {"names":["تليجرام","تلجرام","تلغرام","تيليجرام"],"package":"org.telegram.messenger"},
+    {"names":["تليجرام اكس","تليجرام بلس"],"package":"org.telegram.plus"},
+    {"names":["امكانيه الوصول","اعدادات امكانيه الوصول","تسهيل الوصول"],"action":"android.settings.ACCESSIBILITY_SETTINGS"},
+    {"names":["الاعدادات","اعدادات"],"action":"android.settings.SETTINGS"},
+    {"names":["الواي فاي","الشبكه","شبكه"],"action":"android.settings.WIFI_SETTINGS"},
+    {"names":["البلوتوث","بلوتوث"],"action":"android.settings.BLUETOOTH_SETTINGS"}
+  ]
+}

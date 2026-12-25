@@ -1,0 +1,18 @@
+{
+  "whatsapp": {
+    "packages": ["com.whatsapp", "com.whatsapp.w4b"],
+    "searchLabels": ["بحث", "بحث في الدردشات", "Search"],
+    "sendLabels": ["إرسال", "ارسال", "Send"],
+    "messageHints": ["رسالة", "اكتب رسالة", "Message", "Type a message"],
+    "unreadWords": ["غير مقروء", "غير مقروءة", "unread"],
+    "backLabels": ["رجوع", "Back"]
+  },
+  "telegram": {
+    "packages": ["org.telegram.messenger", "org.telegram.plus"],
+    "searchLabels": ["بحث", "Search"],
+    "sendLabels": ["إرسال", "ارسال", "Send"],
+    "messageHints": ["رسالة", "Message"],
+    "unreadWords": ["غير مقروء", "غير مقروءة", "unread"],
+    "backLabels": ["رجوع", "Back"]
+  }
+}

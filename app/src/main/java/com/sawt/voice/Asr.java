@@ -1,0 +1,249 @@
+package com.sawt.voice;
+
+import android.content.Context;
+import android.content.Intent;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+
+import org.vosk.Model;
+import org.vosk.Recognizer;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+
+/** The recogniser layer. One interface, three interchangeable backends. */
+public abstract class Asr {
+
+    public interface Sink {
+        void onText(String text);
+        void onError(String arabicMessage);
+    }
+
+    public abstract String name();
+    public abstract void start(Sink sink);
+    public abstract void stop();
+
+    public static Asr create(Context c, String backend, Prefs p) {
+        if ("android".equals(backend)) return new AndroidAsr(c);
+        if ("vosk".equals(backend)) return new VoskAsr(c);
+        if ("whisper".equals(backend)) return new WhisperAsr(c, p);
+        return new AndroidAsr(c);
+    }
+
+    // ---------------------------------------------------------------- Android on-device
+
+    static final class AndroidAsr extends Asr {
+        private final Context c;
+        private SpeechRecognizer sr;
+        private Sink sink;
+        private boolean busy;
+
+        AndroidAsr(Context c) { this.c = c.getApplicationContext(); }
+
+        @Override public String name() { return "android"; }
+
+        @Override public void start(final Sink s) {
+            this.sink = s;
+            new Handler(Looper.getMainLooper()).post(new Runnable() {
+                @Override public void run() {
+                    if (busy) return;
+                    busy = true;
+                    try {
+                        if (sr == null) {
+                            if (android.os.Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isOnDeviceRecognitionAvailable(c)) {
+                                sr = SpeechRecognizer.createOnDeviceSpeechRecognizer(c);
+                            } else {
+                                sr = SpeechRecognizer.createSpeechRecognizer(c);
+                            }
+                            sr.setRecognitionListener(new RecognitionListener() {
+                                @Override public void onReadyForSpeech(Bundle b) { }
+                                @Override public void onBeginningOfSpeech() { }
+                                @Override public void onRmsChanged(float v) { }
+                                @Override public void onBufferReceived(byte[] b) { }
+                                @Override public void onEndOfSpeech() { }
+                                @Override public void onError(int e) {
+                                    busy = false;
+                                    sink.onError(e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                                            ? "ما سمعت شي" : "تعذّر التمييز، رمز " + e);
+                                }
+                                @Override public void onResults(Bundle b) {
+                                    busy = false;
+                                    ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                                    if (r != null && !r.isEmpty()) sink.onText(r.get(0));
+                                    else sink.onError("ما سمعت شي");
+                                }
+                                @Override public void onPartialResults(Bundle b) { }
+                                @Override public void onEvent(int t, Bundle b) { }
+                            });
+                        }
+                        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar");
+                        i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+                        i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+                        i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, c.getPackageName());
+                        sr.startListening(i);
+                    } catch (Throwable t) {
+                        busy = false;
+                        sink.onError("تعذّر تشغيل التمييز: " + t.getClass().getSimpleName());
+                    }
+                }
+            });
+        }
+
+        @Override public void stop() {
+            new Handler(Looper.getMainLooper()).post(new Runnable() {
+                @Override public void run() { if (sr != null) { try { sr.cancel(); } catch (Throwable ignored) { } } busy = false; }
+            });
+        }
+    }
+
+    // ---------------------------------------------------------------- Vosk, full vocabulary
+
+    static final class VoskAsr extends Asr {
+        private static Model model;
+        private final Context c;
+        private volatile boolean running;
+        private Thread thread;
+
+        VoskAsr(Context c) { this.c = c.getApplicationContext(); }
+
+        @Override public String name() { return "vosk"; }
+
+        @Override public void start(final Sink sink) {
+            stop();
+            running = true;
+            thread = new Thread(new Runnable() {
+                @Override public void run() {
+                    AudioRecord rec = null;
+                    try {
+                        if (model == null) {
+                            File dir = ModelPack.ensure(c, null);
+                            model = new Model(dir.getAbsolutePath());
+                        }
+                        int rate = 16000;
+                        int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                        int bufSize = Math.max(min, 32000);
+                        rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate,
+                                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
+                        if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                            sink.onError("المايكروفون مشغول أو ممنوع");
+                            return;
+                        }
+                        Recognizer r = new Recognizer(model, rate);
+                        rec.startRecording();
+                        byte[] buf = new byte[3200];
+                        long began = System.currentTimeMillis();
+                        long lastVoice = 0;
+                        boolean heard = false;
+                        while (running) {
+                            int n = rec.read(buf, 0, buf.length);
+                            if (n <= 0) continue;
+                            if (r.acceptWaveForm(buf, n)) { heard = true; break; }
+                            int amp = 0;
+                            for (int i = 0; i + 1 < n; i += 2) amp = Math.max(amp, Math.abs((short) ((buf[i] & 0xff) | (buf[i + 1] << 8))));
+                            long now = System.currentTimeMillis();
+                            if (amp > 1200) { heard = true; lastVoice = now; }
+                            if (heard && now - lastVoice > 900) break;
+                            if (now - began > 14000) break;
+                        }
+                        String text = "";
+                        String res = r.getFinalResult();
+                        int i = res.indexOf("\"text\"");
+                        if (i >= 0) {
+                            int a = res.indexOf('"', i + 6);
+                            int b = res.indexOf('"', a + 1);
+                            if (a > 0 && b > a) text = res.substring(a + 1, b);
+                        }
+                        r.close();
+                        if (text.trim().isEmpty()) sink.onError("ما سمعت شي");
+                        else sink.onText(text);
+                    } catch (Throwable t) {
+                        sink.onError("تعذّر فوسك: " + t.getClass().getSimpleName());
+                    } finally {
+                        if (rec != null) { try { rec.stop(); rec.release(); } catch (Throwable ignored) { } }
+                    }
+                }
+            }, "vosk");
+            thread.start();
+        }
+
+        @Override public void stop() {
+            running = false;
+            Thread t = thread;
+            thread = null;
+            if (t != null) t.interrupt();
+        }
+    }
+
+    // ---------------------------------------------------------------- whisper.cpp, behind a flag
+
+    static final class WhisperAsr extends Asr {
+        private final Context c;
+        private final Prefs p;
+        private volatile boolean running;
+
+        WhisperAsr(Context c, Prefs p) { this.c = c.getApplicationContext(); this.p = p; }
+
+        @Override public String name() { return "whisper"; }
+
+        @Override public void start(final Sink sink) {
+            if (!Whisper.available()) { sink.onError("ويسبر غير مثبت في هذه النسخة"); return; }
+            if (!p.whisperEnabled() || p.whisperModel().isEmpty()) {
+                sink.onError("ويسبر غير مفعّل أو النموذج غير موجود");
+                return;
+            }
+            running = true;
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    AudioRecord rec = null;
+                    try {
+                        int rate = 16000;
+                        int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                        rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate,
+                                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, 32000));
+                        rec.startRecording();
+                        List<Short> samples = new ArrayList<>();
+                        byte[] buf = new byte[3200];
+                        long began = System.currentTimeMillis();
+                        long lastVoice = 0;
+                        boolean heard = false;
+                        while (running) {
+                            int n = rec.read(buf, 0, buf.length);
+                            if (n <= 0) continue;
+                            for (int i = 0; i + 1 < n; i += 2) {
+                                short s = (short) ((buf[i] & 0xff) | (buf[i + 1] << 8));
+                                samples.add(s);
+                            }
+                            int amp = 0;
+                            for (int i = 0; i + 1 < n; i += 2) amp = Math.max(amp, Math.abs((short) ((buf[i] & 0xff) | (buf[i + 1] << 8))));
+                            long now = System.currentTimeMillis();
+                            if (amp > 1200) { heard = true; lastVoice = now; }
+                            if (heard && now - lastVoice > 900) break;
+                            if (now - began > 14000) break;
+                        }
+                        float[] pcm = new float[samples.size()];
+                        for (int i = 0; i < pcm.length; i++) pcm[i] = samples.get(i) / 32768f;
+                        String text = Whisper.transcribe(p.whisperModel(), pcm);
+                        if (text == null || text.trim().isEmpty()) sink.onError("ما سمعت شي");
+                        else sink.onText(text);
+                    } catch (Throwable t) {
+                        sink.onError("تعذّر ويسبر: " + t.getClass().getSimpleName());
+                    } finally {
+                        if (rec != null) { try { rec.stop(); rec.release(); } catch (Throwable ignored) { } }
+                    }
+                }
+            }, "whisper").start();
+        }
+
+        @Override public void stop() { running = false; }
+    }
+}

@@ -1,0 +1,24 @@
+package com.sawt.voice;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+public final class Prefs {
+    private final SharedPreferences sp;
+    Prefs(Context c) { sp = c.getSharedPreferences("sawt", Context.MODE_PRIVATE); }
+
+    String backend() { return sp.getString("backend", "auto"); }
+    void backend(String v) { sp.edit().putString("backend", v).apply(); }
+
+    boolean grammarMode() { return sp.getBoolean("grammar", false); }
+    void grammarMode(boolean v) { sp.edit().putBoolean("grammar", v).apply(); }
+
+    boolean whisperEnabled() { return sp.getBoolean("whisper", false); }
+    void whisperEnabled(boolean v) { sp.edit().putBoolean("whisper", v).apply(); }
+
+    String whisperModel() { return sp.getString("whisperModel", ""); }
+    void whisperModel(String v) { sp.edit().putString("whisperModel", v).apply(); }
+
+    boolean confirmEverySend() { return sp.getBoolean("confirmSend", true); }
+    void confirmEverySend(boolean v) { sp.edit().putBoolean("confirmSend", v).apply(); }
+}

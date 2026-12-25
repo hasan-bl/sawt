@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">مساعدي</string>
+    <string name="tile_name">اسمع</string>
+    <string name="service_summary">تحكّم بالهاتف بالصوت، عربي وبدون إنترنت.</string>
+    <string name="service_desc">تطبيق تحكّم صوتي لمن يستخدم قارئ شاشة. يفتح التطبيقات ويقرأ الشاشة ويقرأ الرسائل غير المقروءة وينفّذ أوامر مثل الصوت والفلاش والرجوع، كل ذلك بالعربية وبدون اتصال بالإنترنت.</string>
+</resources>
