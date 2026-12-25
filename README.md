@@ -10,10 +10,15 @@ Arabic, fully offline voice control for a blind Android user. Separate app from 
 - **No INTERNET permission.** Enforced by the manifest, checked with `aapt2 dump permissions` on the signed APK.
 
 ## Recognition
-Three backends behind one interface (`Asr.java`), chosen at runtime:
-1. `android` — SpeechRecognizer with `EXTRA_PREFER_OFFLINE`, locale `ar`, `createOnDeviceSpeechRecognizer` on API 33+ when available.
-2. `vosk` — Vosk `vosk-model-ar-mgb2-0.4`, full vocabulary, bundled in assets and unpacked once into app storage.
-3. `whisper` — whisper.cpp through JNI. Wired but not compiled in this build; the backend says «ويسبر غير مثبت في هذه النسخة».
+Backends behind one interface (`Asr.java`), chosen at runtime and switchable in the app:
+1. `ondevice` — SpeechRecognizer with `EXTRA_PREFER_OFFLINE`, locale `ar`, `createOnDeviceSpeechRecognizer` on API 33+. Only usable where the phone actually has Arabic recognition.
+2. `vosk` — Vosk `vosk-model-ar-mgb2-0.4`, full vocabulary, bundled in the 1.0.0 asset and unpacked once into app storage. This is the offline path that always works.
+3. `network` — the system recogniser online, only when the user picks it. Audio leaves the phone through the recogniser service, not through this app; the app itself still has no INTERNET permission.
+4. `whisper` — whisper.cpp through JNI. Wired but not compiled in; the backend says «ويسبر غير مثبت في هذه النسخة».
+
+`auto` tries on-device first, and on ERROR_LANGUAGE_NOT_SUPPORTED (12) or ERROR_LANGUAGE_UNAVAILABLE (13) it marks the on-device path broken, says so in Arabic, and falls back to Vosk for that utterance and every later one. Which backend and language were used is written to the log, together with the languages the device reports in `checkRecognitionSupport`.
+
+The microphone is never used before RECORD_AUDIO is granted: the service posts a plain ongoing notification, and only starts a microphone foreground service once the permission is actually held. Without it, the app says in Arabic how to grant it and opens the app's permission screen.
 
 Device capability (RAM, cores, Android version, on-device recogniser availability) is measured at runtime and the choice is spoken in Arabic.
 

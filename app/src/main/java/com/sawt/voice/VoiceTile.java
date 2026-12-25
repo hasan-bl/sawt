@@ -8,6 +8,6 @@ public class VoiceTile extends TileService {
     @Override public void onClick() {
         super.onClick();
         Intent i = new Intent(this, VoiceService.class).setAction(VoiceService.ACTION_LISTEN);
-        try { startForegroundService(i); } catch (Throwable ignored) { }
+        try { startService(i); } catch (Throwable ignored) { }
     }
 }

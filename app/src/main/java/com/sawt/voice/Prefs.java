@@ -8,6 +8,12 @@ public final class Prefs {
     Prefs(Context c) { sp = c.getSharedPreferences("sawt", Context.MODE_PRIVATE); }
 
     String backend() { return sp.getString("backend", "auto"); }
+
+    boolean onDeviceBroken() { return sp.getBoolean("onDeviceBroken", false); }
+    void onDeviceBroken(boolean v) { sp.edit().putBoolean("onDeviceBroken", v).apply(); }
+
+    boolean networkAllowed() { return sp.getBoolean("networkAllowed", false); }
+    void networkAllowed(boolean v) { sp.edit().putBoolean("networkAllowed", v).apply(); }
     void backend(String v) { sp.edit().putString("backend", v).apply(); }
 
     boolean grammarMode() { return sp.getBoolean("grammar", false); }

@@ -47,8 +47,16 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
             }
         });
+        TextView micWhy = new TextView(this);
+        micWhy.setTextSize(17);
+        micWhy.setText("المايكروفون ضروري عشان تسمع أوامرك. التطبيق ما يسجل إلا لما تضغط زر الهيدست أو الإشعار، وما يرسل الصوت خارج الهاتف.");
+        root.addView(micWhy);
+
         add("٢. إذن المايكروفون", new View.OnClickListener() {
             @Override public void onClick(View v) {
+                String why = "رح أطلب إذن المايكروفون. التطبيق ما يسجل إلا وقت ما تضغط. اضغط السماح.";
+                if (VoiceService.I != null) VoiceService.I.announce(why);
+                status.setText(why);
                 requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
             }
         });
@@ -73,12 +81,32 @@ public class MainActivity extends Activity {
         add("اختبار: اسمع أمراً واحداً", new View.OnClickListener() {
             @Override public void onClick(View v) {
                 Intent i = new Intent(MainActivity.this, VoiceService.class).setAction(VoiceService.ACTION_LISTEN);
-                try { startForegroundService(i); } catch (Throwable t) { status.setText("شغّل خدمة إمكانية الوصول أولاً"); }
+                try { startService(i); } catch (Throwable t) { status.setText("شغّل خدمة إمكانية الوصول أولاً"); }
             }
         });
         add("أرسل سجل التجارب", new View.OnClickListener() {
             @Override public void onClick(View v) { shareTrace(); }
         });
+        TextView backendTitle = new TextView(this);
+        backendTitle.setTextSize(18);
+        backendTitle.setText("التمييز العربي:");
+        root.addView(backendTitle);
+        add("تلقائي (المستحسن)", new View.OnClickListener() {
+            @Override public void onClick(View v) { setBackend("auto", "تلقائي"); }
+        });
+        add("على الجهاز فقط", new View.OnClickListener() {
+            @Override public void onClick(View v) { setBackend("ondevice", "على الجهاز"); }
+        });
+        add("فوسك المحلي بدون إنترنت", new View.OnClickListener() {
+            @Override public void onClick(View v) { setBackend("vosk", "فوسك المحلي"); }
+        });
+        add("على النت (يرسل الصوت لجوجل)", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                new Prefs(MainActivity.this).networkAllowed(true);
+                setBackend("network", "على النت");
+            }
+        });
+
         add("حالة الأذونات", new View.OnClickListener() {
             @Override public void onClick(View v) { status.setText(permissionReport()); }
         });
@@ -100,6 +128,15 @@ public class MainActivity extends Activity {
         sb.append("الظهور فوق التطبيقات: ").append(overlay ? "نعم" : "لا").append(". ");
         sb.append("خدمة إمكانية الوصول: ").append(VoiceService.I != null ? "شغالة" : "موقفة").append(". ");
         return sb.toString();
+    }
+
+    private void setBackend(String value, String label) {
+        Prefs p = new Prefs(this);
+        p.backend(value);
+        if (value.equals("ondevice")) p.onDeviceBroken(false);
+        String msg = "التمييز صار: " + label;
+        status.setText(msg);
+        if (VoiceService.I != null) VoiceService.I.announce(msg);
     }
 
     private boolean granted(String p) {

@@ -25,30 +25,71 @@ public abstract class Asr {
     public interface Sink {
         void onText(String text);
         void onError(String arabicMessage);
+        /** The chosen backend cannot handle Arabic here; the service should fall back. */
+        default void onLanguageUnavailable(String arabicMessage) { onError(arabicMessage); }
     }
 
+    static final int ERR_LANGUAGE_NOT_SUPPORTED = 12;
+    static final int ERR_LANGUAGE_UNAVAILABLE = 13;
+
     public abstract String name();
+
+    /** Records which Arabic paths this device actually offers. Fire and forget, for the log. */
+    static void logLanguageSupport(final Context c) {
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            Trace.log(c, "lang check: android " + android.os.Build.VERSION.SDK_INT + ", no support query available");
+            return;
+        }
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override public void run() {
+                SpeechRecognizer sr = null;
+                try {
+                    sr = SpeechRecognizer.createOnDeviceSpeechRecognizer(c);
+                    Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                    i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                    final SpeechRecognizer f = sr;
+                    sr.checkRecognitionSupport(i, c.getMainExecutor(), new android.speech.RecognitionSupportCallback() {
+                        @Override public void onSupportResult(android.speech.RecognitionSupport s) {
+                            Trace.log(c, "lang check installed=" + s.getInstalledOnDeviceLanguages()
+                                    + " ondevice=" + s.getSupportedOnDeviceLanguages()
+                                    + " online=" + s.getOnlineLanguages());
+                            try { f.destroy(); } catch (Throwable ignored) { }
+                        }
+                        @Override public void onError(int e) {
+                            Trace.log(c, "lang check error code=" + e);
+                            try { f.destroy(); } catch (Throwable ignored) { }
+                        }
+                    });
+                } catch (Throwable t) {
+                    Trace.log(c, "lang check failed: " + t);
+                    if (sr != null) { try { sr.destroy(); } catch (Throwable ignored) { } }
+                }
+            }
+        });
+    }
     public abstract void start(Sink sink);
     public abstract void stop();
 
     public static Asr create(Context c, String backend, Prefs p) {
-        if ("android".equals(backend)) return new AndroidAsr(c);
+        if ("ondevice".equals(backend)) return new AndroidAsr(c, false);
+        if ("network".equals(backend)) return new AndroidAsr(c, true);
         if ("vosk".equals(backend)) return new VoskAsr(c);
         if ("whisper".equals(backend)) return new WhisperAsr(c, p);
-        return new AndroidAsr(c);
+        return new AndroidAsr(c, false);
     }
 
     // ---------------------------------------------------------------- Android on-device
 
     static final class AndroidAsr extends Asr {
         private final Context c;
+        private final boolean network;
         private SpeechRecognizer sr;
         private Sink sink;
         private boolean busy;
 
-        AndroidAsr(Context c) { this.c = c.getApplicationContext(); }
+        AndroidAsr(Context c, boolean network) { this.c = c.getApplicationContext(); this.network = network; }
 
-        @Override public String name() { return "android"; }
+        @Override public String name() { return network ? "network" : "ondevice"; }
 
         @Override public void start(final Sink s) {
             this.sink = s;
@@ -58,7 +99,7 @@ public abstract class Asr {
                     busy = true;
                     try {
                         if (sr == null) {
-                            if (android.os.Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isOnDeviceRecognitionAvailable(c)) {
+                            if (!network && android.os.Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isOnDeviceRecognitionAvailable(c)) {
                                 sr = SpeechRecognizer.createOnDeviceSpeechRecognizer(c);
                             } else {
                                 sr = SpeechRecognizer.createSpeechRecognizer(c);
@@ -71,8 +112,20 @@ public abstract class Asr {
                                 @Override public void onEndOfSpeech() { }
                                 @Override public void onError(int e) {
                                     busy = false;
-                                    sink.onError(e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-                                            ? "ما سمعت شي" : "تعذّر التمييز، رمز " + e);
+                                    Trace.log(c, "asr error: code=" + e + " backend=" + name());
+                                    if (e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                                        sink.onError("ما سمعت شي، جرب مرة ثانية");
+                                    } else if (e == ERR_LANGUAGE_NOT_SUPPORTED || e == ERR_LANGUAGE_UNAVAILABLE) {
+                                        sink.onLanguageUnavailable(network
+                                                ? "التمييز العربي على النت غير متوفر على هذا الجهاز"
+                                                : "التمييز العربي على الجهاز غير متوفر");
+                                    } else if (e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                                        sink.onError("إذن المايكروفون غير ممنوح");
+                                    } else if (e == SpeechRecognizer.ERROR_NETWORK || e == SpeechRecognizer.ERROR_NETWORK_TIMEOUT) {
+                                        sink.onError("النت ما عم يشتغل");
+                                    } else {
+                                        sink.onError("تعذّر التمييز، جرّب مرة ثانية");
+                                    }
                                 }
                                 @Override public void onResults(Bundle b) {
                                     busy = false;
@@ -87,7 +140,7 @@ public abstract class Asr {
                         Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
                         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
                         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar");
-                        i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+                        if (!network) i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
                         i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
                         i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, c.getPackageName());
                         sr.startListening(i);

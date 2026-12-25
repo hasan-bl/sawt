@@ -1,12 +1,16 @@
 package com.sawt.voice;
 
 import android.accessibilityservice.AccessibilityService;
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.provider.Settings;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
@@ -57,12 +61,14 @@ public class VoiceService extends AccessibilityService {
         ui = new Ui(this);
         actions = new Actions(this);
         device = Device.read(this);
-        try {
-            startForeground(NOTIF_ID, notification("قل «اسمع» من الإشعار أو اضغط زر الهيدست"));
-        } catch (Throwable t) {
-            Trace.log(this, "foreground start refused: " + t);
+        postOngoing("قل «اسمع» من الإشعار أو اضغط زر الهيدست");
+        if (recordGranted()) {
+            ensureForeground();
+        } else {
+            Trace.log(this, "mic permission not granted yet; foreground service not started");
         }
         setupMediaSession();
+        Asr.logLanguageSupport(this);
         showBubble();
         announce("جاهز. اضغط زر الهيدست أو الإشعار لتحكي.");
         Trace.log(this, "service connected; " + device.describe());
@@ -167,24 +173,90 @@ public class VoiceService extends AccessibilityService {
 
     // ------------------------------------------------------------------ listening
 
+    boolean recordGranted() {
+        if (Build.VERSION.SDK_INT < 23) return true;
+        try {
+            return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void postOngoing(String text) {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            nm.notify(NOTIF_ID, notification(text));
+        } catch (Throwable t) {
+            Trace.log(this, "notification failed: " + t);
+        }
+    }
+
+    /** Foreground with the microphone type is only legal once RECORD_AUDIO is actually granted. */
+    private void ensureForeground() {
+        if (!recordGranted()) return;
+        try {
+            startForeground(NOTIF_ID, notification("قل «اسمع» من الإشعار أو اضغط زر الهيدست"));
+        } catch (Throwable t) {
+            Trace.log(this, "foreground refused: " + t);
+        }
+    }
+
+    private String pickBackend() {
+        String b = prefs.backend();
+        if (!"auto".equals(b)) return b;
+        if (!prefs.onDeviceBroken() && device.onDeviceAsr && device.sdk >= 33) return "ondevice";
+        return "vosk";
+    }
+
     void listen() {
         if (table == null) { announce("جدول الأوامر ما تحمّل"); return; }
-        announce(pending != null ? "نعم ولا؟" : "");
-        String backend = device.pickBackend(prefs);
-        if (asr == null || !asr.name().equals(backend)) asr = Asr.create(this, backend, prefs);
-        try { startForeground(NOTIF_ID, notification("أسمعك...")); } catch (Throwable ignored) { }
+        if (!recordGranted()) {
+            Trace.log(this, "mic permission not granted; asking");
+            announce("لازم تسمح للمايكروفون أول. رح أفتح شاشة أذونات التطبيق. اضغط الأذونات، ثم المايكروفون، ثم السماح، وبعدها ارجع.");
+            openAppSettings();
+            return;
+        }
+        ensureForeground();
+        postOngoing("أسمعك...");
+        startAsr(pickBackend());
+    }
+
+    private void startAsr(final String backend) {
+        Trace.log(this, "asr start backend=" + backend + " language=ar");
+        asr = Asr.create(this, backend, prefs);
         asr.start(new Asr.Sink() {
             @Override public void onText(String text) {
-                try { startForeground(NOTIF_ID, notification("قل «اسمع» من الإشعار")); } catch (Throwable ignored) { }
+                postOngoing("قل «اسمع» من الإشعار");
+                Trace.log(VoiceService.this, "asr result backend=" + backend + " text=" + text);
                 heard(text);
             }
             @Override public void onError(String message) {
-                try { startForeground(NOTIF_ID, notification("قل «اسمع» من الإشعار")); } catch (Throwable ignored) { }
-                Trace.log(VoiceService.this, "asr error: " + message);
-                if (pending != null) { announce("ما سمعت جواب. ألغيت."); pending = null; }
+                postOngoing("قل «اسمع» من الإشعار");
+                Trace.log(VoiceService.this, "asr error backend=" + backend + ": " + message);
+                if (pending != null) { pending = null; announce("ما سمعت جواب، ألغيت"); }
                 else announce(message);
             }
+            @Override public void onLanguageUnavailable(String message) {
+                Trace.log(VoiceService.this, "language unavailable backend=" + backend);
+                if ("ondevice".equals(backend)) {
+                    prefs.onDeviceBroken(true);
+                    announce("التمييز العربي على الجهاز غير منصّب. رح أستخدم فوسك المحلي، بدون إنترنت.");
+                    startAsr("vosk");
+                } else {
+                    announce(message);
+                }
+            }
         });
+    }
+
+    private void openAppSettings() {
+        try {
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable t) {
+            Trace.log(this, "cannot open app settings: " + t);
+        }
     }
 
     private void heard(String text) {
