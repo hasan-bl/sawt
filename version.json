@@ -2,6 +2,6 @@
   "versionCode": 1,
   "versionName": "1.0.0",
   "size": 342553590,
-  "sha256": "39263c9786f9123bcafc204b9b6f3d6cad9d8b368514e7939e8409813bf5dd2a",
+  "sha256": "ecaa7fadf7fdfd0266d51d15b8e62a3c26e4a79254d2bd2151cea4c45072889e",
   "note": "1.0.0 ships the 318 MB Vosk model in assets so the first install needs no download. Later builds ship without it and reuse the copy unpacked on first run."
 }
