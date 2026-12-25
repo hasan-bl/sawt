@@ -25,6 +25,10 @@ public final class Prefs {
     String whisperModel() { return sp.getString("whisperModel", ""); }
     void whisperModel(String v) { sp.edit().putString("whisperModel", v).apply(); }
 
+    /** When true, a send goes out without the spoken read-back. Off by default. */
+    boolean sendWithoutConfirm() { return sp.getBoolean("sendNoConfirm", false); }
+    void sendWithoutConfirm(boolean v) { sp.edit().putBoolean("sendNoConfirm", v).apply(); }
+
     boolean confirmEverySend() { return sp.getBoolean("confirmSend", true); }
     void confirmEverySend(boolean v) { sp.edit().putBoolean("confirmSend", v).apply(); }
 }

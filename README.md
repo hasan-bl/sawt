@@ -32,6 +32,13 @@ Acceptance test, four real transcripts from the user, run on the JVM against the
 4. «افتح برنامج واتساب واقرا لي الدردشات الغير مقروءة … ما اسمه؟ اقرأ كل الرسائل» → open_app, read_unread, what_name, read_all_messages.
 «قم بفتح واتساب» and «بدي واتساب» both land on open_app.
 
+## Session
+One press starts a session, not a single command. After every command the service speaks the result and arms the recogniser again on its own, with a short beep. Spoken stop words («توقف», «خلص», «اسكت», «بس») end it immediately with «وقفت». Fifteen seconds of silence gets «بستنى», forty-five seconds ends the session with «وقفت الاستماع، اضغط لما تحتاجني»; the foreground service stays up. The microphone is closed while the app is speaking, so it never hears its own announcement, and only one recogniser runs at a time.
+
+A sentence may carry several actions; they run in order and each one is announced with its own result and its own timing in the log. Every step is verified against the screen before the next one starts (package in front, search field present, result row found, message text in the input, input cleared after send). A step that fails stops the chain and says where.
+
+Sending asks once, reads the message back and waits for «نعم» or «أرسل». «أرسل بلا تأكيد» in the app turns that off; it is off by default.
+
 ## Error log
 Every spoken line, including every failure reason, is written to `files/trace.log` with a timestamp, next to the recognised text and the matched intent. «أرسل السجل» opens the system share sheet with the file attached through `TraceProvider` (authority `com.sawt.voice.trace`, not exported, read only, that one file). Without INTERNET permission the log never leaves the phone on its own.
 

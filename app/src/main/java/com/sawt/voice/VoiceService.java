@@ -9,11 +9,15 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.net.Uri;
-import android.provider.Settings;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
 import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -23,12 +27,19 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 
-/** The whole voice loop: trigger, recognise, map to an intent, act, speak. */
+/**
+ * The voice loop, as a session: it listens, acts, speaks the result and arms itself again,
+ * until he says stop or the silence timeout ends it.
+ */
 public class VoiceService extends AccessibilityService {
 
     public static final String ACTION_LISTEN = "com.sawt.voice.LISTEN";
     private static final int NOTIF_ID = 7;
     private static final String CHANNEL = "sawt";
+
+    private static final long SILENCE_NUDGE_MS = 15000;
+    private static final long SILENCE_STOP_MS = 45000;
+    private static final long CONFIRM_WINDOW_MS = 30000;
 
     static VoiceService I;
 
@@ -41,11 +52,25 @@ public class VoiceService extends AccessibilityService {
     private Device device;
     private MediaSession session;
     private android.view.View bubble;
+    private ToneGenerator tone;
 
+    private final Handler main = new Handler(Looper.getMainLooper());
+
+    // session state
+    private boolean sessionActive;
+    private long lastHeardAt;
+    private long speakUntil;
+    private int silenceStage;
+    private boolean arming;
+    private boolean listening;
+
+    // confirmation state
     private Match pending;
     private long pendingAt;
+
     private String lastSpoken = "";
 
+    // reading session state
     private List<String> chatNames = new ArrayList<>();
     private int chatIndex = -1;
     private List<String> messages = new ArrayList<>();
@@ -62,11 +87,8 @@ public class VoiceService extends AccessibilityService {
         actions = new Actions(this);
         device = Device.read(this);
         postOngoing("قل «اسمع» من الإشعار أو اضغط زر الهيدست");
-        if (recordGranted()) {
-            ensureForeground();
-        } else {
-            Trace.log(this, "mic permission not granted yet; foreground service not started");
-        }
+        if (recordGranted()) ensureForeground();
+        else Trace.log(this, "mic permission not granted yet; foreground service not started");
         setupMediaSession();
         Asr.logLanguageSupport(this);
         showBubble();
@@ -83,10 +105,45 @@ public class VoiceService extends AccessibilityService {
         return START_STICKY;
     }
 
-    /** The floating bubble: a licence for the overlay permission and a fallback trigger. */
+    @Override public void onDestroy() {
+        sessionActive = false;
+        main.removeCallbacksAndMessages(null);
+        if (asr != null) asr.stop();
+        if (session != null) session.release();
+        if (tone != null) { tone.release(); tone = null; }
+        super.onDestroy();
+    }
+
+    // ------------------------------------------------------------------ triggers
+
+    private void setupMediaSession() {
+        try {
+            session = new MediaSession(this, "sawt");
+            session.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS);
+            session.setPlaybackState(new PlaybackState.Builder().setState(PlaybackState.STATE_PAUSED, 0, 1f).build());
+            session.setCallback(new MediaSession.Callback() {
+                @Override public boolean onMediaButtonEvent(Intent mediaButtonIntent) {
+                    KeyEvent e = mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+                    if (e != null && e.getAction() == KeyEvent.ACTION_DOWN) {
+                        int code = e.getKeyCode();
+                        if (code == KeyEvent.KEYCODE_HEADSETHOOK || code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                                || code == KeyEvent.KEYCODE_MEDIA_PLAY || code == KeyEvent.KEYCODE_MEDIA_NEXT) {
+                            listen();
+                            return true;
+                        }
+                    }
+                    return super.onMediaButtonEvent(mediaButtonIntent);
+                }
+            });
+            session.setActive(true);
+        } catch (Throwable t) {
+            Trace.log(this, "media session failed: " + t);
+        }
+    }
+
     private void showBubble() {
         try {
-            if (Build.VERSION.SDK_INT >= 23 && !android.provider.Settings.canDrawOverlays(this)) return;
+            if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) return;
             if (bubble != null) return;
             final android.widget.TextView v = new android.widget.TextView(this);
             v.setText("🎤");
@@ -123,33 +180,6 @@ public class VoiceService extends AccessibilityService {
         }
     }
 
-    // ------------------------------------------------------------------ triggers
-
-    private void setupMediaSession() {
-        try {
-            session = new MediaSession(this, "sawt");
-            session.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS);
-            session.setPlaybackState(new PlaybackState.Builder().setState(PlaybackState.STATE_PAUSED, 0, 1f).build());
-            session.setCallback(new MediaSession.Callback() {
-                @Override public boolean onMediaButtonEvent(Intent mediaButtonIntent) {
-                    KeyEvent e = mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
-                    if (e != null && e.getAction() == KeyEvent.ACTION_DOWN) {
-                        int code = e.getKeyCode();
-                        if (code == KeyEvent.KEYCODE_HEADSETHOOK || code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
-                                || code == KeyEvent.KEYCODE_MEDIA_PLAY || code == KeyEvent.KEYCODE_MEDIA_NEXT) {
-                            listen();
-                            return true;
-                        }
-                    }
-                    return super.onMediaButtonEvent(mediaButtonIntent);
-                }
-            });
-            session.setActive(true);
-        } catch (Throwable t) {
-            Trace.log(this, "media session failed: " + t);
-        }
-    }
-
     private Notification notification(String text) {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26) {
@@ -171,7 +201,7 @@ public class VoiceService extends AccessibilityService {
                 .build();
     }
 
-    // ------------------------------------------------------------------ listening
+    // ------------------------------------------------------------------ permissions
 
     boolean recordGranted() {
         if (Build.VERSION.SDK_INT < 23) return true;
@@ -201,54 +231,6 @@ public class VoiceService extends AccessibilityService {
         }
     }
 
-    private String pickBackend() {
-        String b = prefs.backend();
-        if (!"auto".equals(b)) return b;
-        if (!prefs.onDeviceBroken() && device.onDeviceAsr && device.sdk >= 33) return "ondevice";
-        return "vosk";
-    }
-
-    void listen() {
-        if (table == null) { announce("جدول الأوامر ما تحمّل"); return; }
-        if (!recordGranted()) {
-            Trace.log(this, "mic permission not granted; asking");
-            announce("لازم تسمح للمايكروفون أول. رح أفتح شاشة أذونات التطبيق. اضغط الأذونات، ثم المايكروفون، ثم السماح، وبعدها ارجع.");
-            openAppSettings();
-            return;
-        }
-        ensureForeground();
-        postOngoing("أسمعك...");
-        startAsr(pickBackend());
-    }
-
-    private void startAsr(final String backend) {
-        Trace.log(this, "asr start backend=" + backend + " language=ar");
-        asr = Asr.create(this, backend, prefs);
-        asr.start(new Asr.Sink() {
-            @Override public void onText(String text) {
-                postOngoing("قل «اسمع» من الإشعار");
-                Trace.log(VoiceService.this, "asr result backend=" + backend + " text=" + text);
-                heard(text);
-            }
-            @Override public void onError(String message) {
-                postOngoing("قل «اسمع» من الإشعار");
-                Trace.log(VoiceService.this, "asr error backend=" + backend + ": " + message);
-                if (pending != null) { pending = null; announce("ما سمعت جواب، ألغيت"); }
-                else announce(message);
-            }
-            @Override public void onLanguageUnavailable(String message) {
-                Trace.log(VoiceService.this, "language unavailable backend=" + backend);
-                if ("ondevice".equals(backend)) {
-                    prefs.onDeviceBroken(true);
-                    announce("التمييز العربي على الجهاز غير منصّب. رح أستخدم فوسك المحلي، بدون إنترنت.");
-                    startAsr("vosk");
-                } else {
-                    announce(message);
-                }
-            }
-        });
-    }
-
     private void openAppSettings() {
         try {
             Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()));
@@ -259,28 +241,189 @@ public class VoiceService extends AccessibilityService {
         }
     }
 
+    // ------------------------------------------------------------------ session
+
+    void listen() {
+        if (table == null) { announce("جدول الأوامر ما تحمّل"); return; }
+        if (!recordGranted()) {
+            Trace.log(this, "mic permission not granted; asking");
+            announce("لازم تسمح للمايكروفون أول. رح أفتح شاشة أذونات التطبيق. اضغط الأذونات، ثم المايكروفون، ثم السماح، وبعدها ارجع.");
+            openAppSettings();
+            return;
+        }
+        ensureForeground();
+        if (sessionActive) { arm(); return; }
+        sessionActive = true;
+        silenceStage = 0;
+        lastHeardAt = System.currentTimeMillis();
+        Trace.log(this, "session start");
+        arm();
+        main.removeCallbacks(ticker);
+        main.postDelayed(ticker, 3000);
+    }
+
+    private void endSession(String message) {
+        sessionActive = false;
+        arming = false;
+        listening = false;
+        main.removeCallbacks(ticker);
+        if (asr != null) asr.stop();
+        pending = null;
+        postOngoing("قل «اسمع» من الإشعار أو اضغط زر الهيدست");
+        Trace.log(this, "session end: " + message);
+        announce(message);
+    }
+
+    private void beep() {
+        try {
+            if (tone == null) tone = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 45);
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP, 90);
+        } catch (Throwable ignored) { }
+    }
+
+    /** Arms the recogniser again once the announcement has finished playing. */
+    private void arm() {
+        if (!sessionActive || arming) return;
+        arming = true;
+        long wait = speakUntil - System.currentTimeMillis();
+        if (wait > 0) {
+            main.postDelayed(new Runnable() { @Override public void run() { arming = false; arm(); } }, wait + 250);
+            return;
+        }
+        if (listening) { arming = false; return; }
+        arming = false;
+        listening = true;
+        beep();
+        postOngoing("أسمعك...");
+        startAsr(pickBackend());
+    }
+
+    private final Runnable ticker = new Runnable() {
+        @Override public void run() {
+            if (!sessionActive) return;
+            long idle = System.currentTimeMillis() - lastHeardAt;
+            if (idle > SILENCE_STOP_MS) {
+                endSession("وقفت الاستماع، اضغط لما تحتاجني");
+                return;
+            }
+            if (idle > SILENCE_NUDGE_MS && silenceStage < 1) {
+                silenceStage = 1;
+                announce("بستنى");
+            }
+            main.postDelayed(this, 3000);
+        }
+    };
+
+    private String pickBackend() {
+        String b = prefs.backend();
+        if (!"auto".equals(b)) return b;
+        if (!prefs.onDeviceBroken() && device.onDeviceAsr && device.sdk >= 33) return "ondevice";
+        return "vosk";
+    }
+
+    private void startAsr(final String backend) {
+        Trace.log(this, "asr start backend=" + backend + " language=ar");
+        asr = Asr.create(this, backend, prefs);
+        asr.start(new Asr.Sink() {
+            @Override public void onText(String text) {
+                listening = false;
+                postOngoing("أسمعك...");
+                Trace.log(VoiceService.this, "asr result backend=" + backend + " text=" + text);
+                lastHeardAt = System.currentTimeMillis();
+                silenceStage = 0;
+                heard(text);
+            }
+            @Override public void onError(String message) {
+                listening = false;
+                Trace.log(VoiceService.this, "asr error backend=" + backend + ": " + message);
+                if (pending != null) {
+                    pending = null;
+                    announce("ما سمعت جواب، ألغيت");
+                } else if (message != null && message.startsWith("ما سمعت شي")) {
+                    // silence is the normal state of a session; the ticker handles it
+                    if (sessionActive) main.postDelayed(new Runnable() {
+                        @Override public void run() { if (sessionActive) arm(); }
+                    }, 300);
+                } else {
+                    announce(message);
+                    if (sessionActive) main.postDelayed(new Runnable() {
+                        @Override public void run() { if (sessionActive) arm(); }
+                    }, 800);
+                }
+            }
+            @Override public void onLanguageUnavailable(String message) {
+                listening = false;
+                Trace.log(VoiceService.this, "language unavailable backend=" + backend);
+                if ("ondevice".equals(backend)) {
+                    prefs.onDeviceBroken(true);
+                    announce("التمييز العربي على الجهاز غير منصّب. رح أستخدم فوسك المحلي، بدون إنترنت.");
+                    main.postDelayed(new Runnable() {
+                        @Override public void run() { if (sessionActive) startAsr("vosk"); }
+                    }, 1500);
+                } else {
+                    announce(message);
+                }
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ understanding
+
     private void heard(String text) {
-        Trace.log(this, "heard: " + text);
         if (pending != null) {
             handleConfirm(text);
             return;
         }
         List<Match> plan = table.parse(text);
-        if (plan.isEmpty()) { announce("ما فهمت. قل مساعدة لتسمع الأوامر."); return; }
+        if (plan.isEmpty()) {
+            announce("ما فهمت. قل مساعدة لتسمع الأوامر.");
+            return;
+        }
+        StringBuilder heardBack = new StringBuilder();
         for (Match m : plan) {
-            Trace.log(this, "intent: " + m);
-            if (!exec(m)) break;
+            if (m.id.equals("yes") || m.id.equals("no")) continue;
+            if (heardBack.length() > 0) heardBack.append("، ثم ");
+            heardBack.append(describe(m));
+        }
+        if (heardBack.length() > 0) Trace.log(this, "plan: " + heardBack);
+
+        for (Match m : plan) {
+            long t0 = System.currentTimeMillis();
+            Step r = exec(m);
+            long ms = System.currentTimeMillis() - t0;
+            Trace.log(this, "step " + m.id + (m.target.isEmpty() ? "" : " [" + m.target + "]") + " ok=" + r.ok + " ms=" + ms + " :: " + r.message);
+            if (r.message != null && !r.message.isEmpty()) announce(r.message);
+            if (!r.continuePlan) return;
+        }
+    }
+
+    private String describe(Match m) {
+        switch (m.id) {
+            case "open_app": return "أفتح " + m.target;
+            case "search": case "open_chat": return "أبحث عن " + m.target;
+            case "send_message": return "أرسل رسالة";
+            case "read_unread": return "أقرأ غير المقروء";
+            case "read_all_messages": return "أقرأ الرسائل";
+            case "next": return "التالي";
+            case "click": return "أدوس " + m.target;
+            default: return m.id;
         }
     }
 
     private void handleConfirm(String text) {
-        if (System.currentTimeMillis() - pendingAt > 30000) { pending = null; announce("انتهى الوقت، ألغيت"); return; }
+        if (System.currentTimeMillis() - pendingAt > CONFIRM_WINDOW_MS) {
+            pending = null;
+            announce("انتهى الوقت، ألغيت");
+            return;
+        }
         Match m = table.matchWhole(text);
         if (m == null) { announce("نعم ولا؟"); return; }
         if (m.id.equals("yes")) {
             Match p = pending;
             pending = null;
-            doSend(p.target, p.text);
+            Step r = doSend(p.text);
+            Trace.log(this, "confirm send ok=" + r.ok + " :: " + r.message);
+            announce(r.message);
         } else if (m.id.equals("no")) {
             pending = null;
             announce("ألغيت، ما أرسلت شي");
@@ -291,138 +434,136 @@ public class VoiceService extends AccessibilityService {
 
     // ------------------------------------------------------------------ execution
 
-    private boolean exec(Match m) {
+    static final class Step {
+        final boolean ok;
+        final boolean continuePlan;
+        final String message;
+        Step(boolean ok, boolean cont, String message) { this.ok = ok; this.continuePlan = cont; this.message = message; }
+    }
+
+    private Step ok(String message) { return new Step(true, true, message); }
+    private Step stop(String message) { return new Step(false, false, message); }
+    private Step soft(String message) { return new Step(false, true, message); }
+
+    private Step exec(Match m) {
         String id = m.id;
+
         if (id.equals("open_app")) {
-            String t = m.target.isEmpty() ? "" : m.target;
-            if (t.isEmpty()) { announce("أي تطبيق؟"); return false; }
-            String resolved = apps.resolve(t);
-            if (resolved == null) { announce("ما لقيت تطبيق اسمه " + t); return false; }
-            if (actions.openApp(resolved)) {
-                announce("فتحت " + (resolved.startsWith("android.settings.") ? t : apps.labelOf(resolved)));
-                return true;
-            }
-            announce("ما قدرت أفتح " + t);
-            return false;
+            if (m.target.isEmpty()) return stop("أي تطبيق؟");
+            String resolved = apps.resolve(m.target);
+            if (resolved == null) return stop("ما لقيت تطبيق اسمه " + m.target);
+            if (!actions.openApp(resolved)) return stop("ما قدرت أفتح " + m.target);
+            if (resolved.startsWith("android.settings.")) return ok("فتحت الإعدادات");
+            String label = apps.labelOf(resolved);
+            boolean arrived = ui.waitForPackage(resolved, 6000);
+            return arrived ? ok("فتحت " + label) : soft("أرسلت الأمر لفتح " + label + " بس الشاشة ما تغيّرت");
         }
+
         if (id.equals("enable_screen_reader")) {
-            announce("أندرويد ما بيسمح لتطبيق يشغّل قارئ الشاشة. رح أفتح إعدادات إمكانية الوصول، شغّله بيدك.");
             actions.openApp("android.settings.ACCESSIBILITY_SETTINGS");
-            return false;
+            return stop("أندرويد ما بيسمح لتطبيق يشغّل قارئ الشاشة. فتحت إعدادات إمكانية الوصول، شغّله بيدك.");
         }
+
+        if (id.equals("search") || id.equals("open_chat")) {
+            if (m.target.isEmpty()) return stop("أبحث عن شو؟");
+            return stepSearch(m.target);
+        }
+
+        if (id.equals("send_message")) {
+            if (m.text.isEmpty()) return stop("شو الرسالة؟");
+            if (!prefs.sendWithoutConfirm()) {
+                pending = m;
+                pendingAt = System.currentTimeMillis();
+                String who = readingChat.isEmpty() ? "الدردشة المفتوحة" : readingChat;
+                return stop("أرسل لـ" + who + ": " + m.text + "؟ قل نعم، أو لا للإلغاء.");
+            }
+            return doSend(m.text);
+        }
+
         if (id.equals("read_unread")) {
             chatNames = ui.unreadChats();
             chatIndex = -1;
             messages = new ArrayList<>();
             messageIndex = -1;
-            if (chatNames.isEmpty()) { announce("ما في دردشات غير مقروءة"); return false; }
+            if (chatNames.isEmpty()) return stop("ما في دردشات غير مقروءة");
             StringBuilder sb = new StringBuilder("عندك " + chatNames.size() + " غير مقروء. ");
             for (int i = 0; i < chatNames.size(); i++) sb.append(i + 1).append("، ").append(chatNames.get(i)).append(". ");
             sb.append("قل التالي، أو افتح واقرأ.");
-            announce(sb.toString());
-            return true;
+            return ok(sb.toString());
         }
+
         if (id.equals("read_all_messages")) {
-            if (chatNames.isEmpty()) {
-                chatNames = ui.unreadChats();
-                chatIndex = 0;
-            }
-            if (chatIndex < 0 || chatIndex >= chatNames.size()) { announce("ما في دردشة مفتوحة"); return false; }
+            if (chatNames.isEmpty()) { chatNames = ui.unreadChats(); chatIndex = 0; }
+            if (chatIndex < 0 || chatIndex >= chatNames.size()) return stop("ما في دردشة مفتوحة");
             readingChat = chatNames.get(chatIndex);
-            if (!ui.openChat(readingChat)) { announce("ما قدرت أفتح دردشة " + readingChat); return false; }
+            if (!ui.openChat(readingChat)) return stop("ما قدرت أفتح دردشة " + readingChat);
             messages = ui.messages();
             messageIndex = 0;
-            if (messages.isEmpty()) { announce("ما في رسائل ظاهرة في " + readingChat); return false; }
-            announce("دردشة " + readingChat + ". " + messages.get(0));
-            lastSpoken = messages.get(0);
-            return true;
+            if (messages.isEmpty()) return stop("ما في رسائل ظاهرة في " + readingChat);
+            return ok("دردشة " + readingChat + ". " + messages.get(0));
         }
+
         if (id.equals("what_name")) {
             String name = readingChat.isEmpty() ? ui.title() : readingChat;
-            announce(name.isEmpty() ? "ما عرفت الاسم" : "الاسم " + name);
-            return true;
+            return ok(name.isEmpty() ? "ما عرفت الاسم" : "الاسم " + name);
         }
+
         if (id.equals("next")) {
             if (!messages.isEmpty() && messageIndex + 1 < messages.size()) {
                 messageIndex++;
-                announce(messages.get(messageIndex));
-                lastSpoken = messages.get(messageIndex);
-                return true;
+                return ok(messages.get(messageIndex));
             }
             if (chatIndex + 1 < chatNames.size()) {
                 chatIndex++;
                 readingChat = chatNames.get(chatIndex);
-                announce("الدردشة " + (chatIndex + 1) + "، " + readingChat);
                 if (ui.openChat(readingChat)) {
                     messages = ui.messages();
                     messageIndex = messages.isEmpty() ? -1 : 0;
-                    if (messageIndex >= 0) { announce(messages.get(0)); lastSpoken = messages.get(0); }
+                    if (messageIndex >= 0) return ok("الدردشة " + (chatIndex + 1) + "، " + readingChat + ". " + messages.get(0));
                 }
-                return true;
+                return soft("الدردشة " + (chatIndex + 1) + "، " + readingChat);
             }
-            announce("خلصت الرسائل");
-            return false;
+            return stop("خلصت الرسائل");
         }
-        if (id.equals("repeat")) {
-            announce(lastSpoken.isEmpty() ? "ما في شي لأعيده" : lastSpoken);
-            return true;
-        }
+
+        if (id.equals("repeat")) return ok(lastSpoken.isEmpty() ? "ما في شي لأعيده" : lastSpoken);
+
         if (id.equals("stop")) {
+            sessionActive = false;
+            main.removeCallbacks(ticker);
             if (asr != null) asr.stop();
+            pending = null;
             messages = new ArrayList<>();
             chatNames = new ArrayList<>();
             chatIndex = -1;
             messageIndex = -1;
-            pending = null;
-            announce("وقفت");
-            return false;
+            postOngoing("قل «اسمع» من الإشعار أو اضغط زر الهيدست");
+            return stop("وقفت");
         }
-        if (id.equals("read_screen")) { announce(ui.readScreen()); return true; }
+
+        if (id.equals("read_screen")) return ok(ui.readScreen());
+
         if (id.equals("click")) {
             AccessibilityNodeInfo n = ui.findByLabel(m.target);
-            if (n == null) { announce("ما لقيت زر اسمه " + m.target); return false; }
-            boolean ok = ui.click(n);
-            announce(ok ? "دست " + m.target : "ما قدرت أدوس " + m.target);
-            return ok;
+            if (n == null) return stop("ما لقيت زر اسمه " + m.target);
+            return ui.click(n) ? ok("دست " + m.target) : stop("ما قدرت أدوس " + m.target);
         }
-        if (id.equals("search") || id.equals("open_chat")) {
-            String what = m.target;
-            if (what.isEmpty()) { announce("أبحث عن شو؟"); return false; }
-            if (!ui.pressSearch()) { announce("ما لقيت زر البحث"); return false; }
-            AccessibilityNodeInfo field = ui.findEditText();
-            if (field == null || !ui.setText(field, what)) { announce("ما قدرت أكتب في البحث"); return false; }
-            AccessibilityNodeInfo hit = ui.findByLabel(what);
-            if (hit == null) { announce("ما لقيت " + what); return false; }
-            boolean ok = ui.click(hit);
-            readingChat = what;
-            announce(ok ? "فتحت " + what : "ما قدرت أفتح " + what);
-            return ok;
-        }
-        if (id.equals("send_message")) {
-            if (m.text.isEmpty()) { announce("شو الرسالة؟"); return false; }
-            if (prefs.confirmEverySend()) {
-                pending = m;
-                pendingAt = System.currentTimeMillis();
-                announce("سأرسل إلى " + (readingChat.isEmpty() ? "الدردشة المفتوحة" : readingChat) + ": " + m.text
-                        + ". قل نعم للإرسال أو لا للإلغاء.");
-                return false;
-            }
-            doSend(m.target, m.text);
-            return true;
-        }
-        if (id.equals("volume_up")) { announce(actions.volumeUp()); return true; }
-        if (id.equals("volume_down")) { announce(actions.volumeDown()); return true; }
-        if (id.equals("mute")) { announce(actions.mute()); return true; }
-        if (id.equals("torch_on")) { announce(actions.torch(true)); return true; }
-        if (id.equals("torch_off")) { announce(actions.torch(false)); return true; }
-        if (id.equals("back")) { performGlobalAction(GLOBAL_ACTION_BACK); announce("رجعت"); return true; }
-        if (id.equals("home")) { performGlobalAction(GLOBAL_ACTION_HOME); announce("الرئيسية"); return true; }
-        if (id.equals("notifications")) { performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS); announce("الإشعارات"); return true; }
+
+        if (id.equals("volume_up")) return ok(actions.volumeUp());
+        if (id.equals("volume_down")) return ok(actions.volumeDown());
+        if (id.equals("mute")) return ok(actions.mute());
+        if (id.equals("torch_on")) return ok(actions.torch(true));
+        if (id.equals("torch_off")) return ok(actions.torch(false));
+        if (id.equals("back")) { performGlobalAction(GLOBAL_ACTION_BACK); return ok("رجعت"); }
+        if (id.equals("home")) { performGlobalAction(GLOBAL_ACTION_HOME); return ok("الرئيسية"); }
+        if (id.equals("notifications")) { performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS); return ok("الإشعارات"); }
+
         if (id.equals("help")) {
-            announce("الأوامر: افتح تطبيق. دوس على اسم زر. اقرا الشاشة. اقرا الدردشات الغير مقروءة. اقرا كل الرسائل. "
-                    + "التالي. أعد. توقف. علي الصوت، نزل الصوت، اكتم. شغل الفلاش، طفي الفلاش. رجوع، الرئيسية، الإشعارات.");
-            return true;
+            return ok("الأوامر: افتح تطبيق. ابحث عن اسم. دوس على اسم زر. اقرا الشاشة. اقرا الدردشات الغير مقروءة. "
+                    + "اقرا كل الرسائل. التالي. أعد. أرسل. توقف. علي الصوت، نزل الصوت، اكتم. شغل الفلاش، طفي الفلاش. "
+                    + "رجوع، الرئيسية، الإشعارات.");
         }
+
         if (id.equals("debug_tree")) {
             StringBuilder sb = new StringBuilder();
             for (AccessibilityNodeInfo n : ui.all()) {
@@ -431,20 +572,54 @@ public class VoiceService extends AccessibilityService {
                 if (sb.length() > 4000) break;
             }
             Trace.log(this, "tree: " + sb);
-            announce("سجلت الشجرة في السجل، " + ui.all().size() + " عنصر");
-            return true;
+            return ok("سجلت الشجرة في السجل، " + ui.all().size() + " عنصر");
         }
-        announce("ما فهمت");
-        return false;
+
+        return soft("ما فهمت");
     }
 
-    private void doSend(String target, String text) {
+    /** Search inside the open app, then open the result, checking the screen at each step. */
+    private Step stepSearch(String what) {
+        long t0 = System.currentTimeMillis();
+        if (!ui.pressSearch()) {
+            Trace.log(this, "search: no search control");
+            return stop("ما لقيت زر البحث. قل: اسرد الشجرة، وأرسل السجل، حتى أضبط الأسماء على تطبيقك.");
+        }
+        if (!ui.waitForInput(3000)) {
+            Trace.log(this, "search: no field after " + (System.currentTimeMillis() - t0) + "ms");
+            return stop("ضغطت البحث بس ما ظهر مربع أكتب فيه");
+        }
         AccessibilityNodeInfo field = ui.findEditText();
-        if (field == null) { announce("ما لقيت مربع الكتابة"); return; }
-        if (!ui.setText(field, text)) { announce("ما قدرت أكتب"); return; }
-        if (!ui.pressSend()) { announce("ما لقيت زر الإرسال، الرسالة مكتوبة بس ما انبعتت"); return; }
-        announce("أرسلت");
-        Trace.log(this, "sent to " + target + ": " + text);
+        if (field == null || !ui.setText(field, what)) {
+            Trace.log(this, "search: cannot type");
+            return stop("ما قدرت أكتب في البحث");
+        }
+        if (!ui.waitForText(what, 5000)) {
+            Trace.log(this, "search: no result named " + what);
+            return stop("ما ظهرت نتيجة باسم " + what);
+        }
+        AccessibilityNodeInfo hit = ui.findByLabel(what);
+        if (hit == null || !ui.click(hit)) {
+            Trace.log(this, "search: cannot open result");
+            return stop("لقيت " + what + " بس ما قدرت أفتحها");
+        }
+        boolean chatOpen = ui.waitForInput(5000);
+        readingChat = what;
+        Trace.log(this, "search done in " + (System.currentTimeMillis() - t0) + "ms chatOpen=" + chatOpen);
+        return chatOpen ? ok("فتحت " + what) : soft("فتحت " + what + " بس ما ظهر مربع الرسالة");
+    }
+
+    private Step doSend(String text) {
+        long t0 = System.currentTimeMillis();
+        AccessibilityNodeInfo field = ui.findEditText();
+        if (field == null) return stop("ما لقيت مربع الكتابة، افتح المحادثة أول");
+        if (!ui.setText(field, text)) return stop("ما قدرت أكتب الرسالة");
+        if (!ui.waitForText(text, 3000)) return stop("كتبت الرسالة بس ما ظهرت في المربع");
+        if (!ui.pressSend()) return stop("ما لقيت زر الإرسال");
+        boolean cleared = ui.waitForInputEmpty(5000);
+        Trace.log(this, "send done in " + (System.currentTimeMillis() - t0) + "ms cleared=" + cleared);
+        if (!cleared) return soft("ضغطت الإرسال بس المربع ما فرغ. تأكد إنها انبعتت");
+        return ok("أرسلت");
     }
 
     // ------------------------------------------------------------------ speaking
@@ -458,6 +633,8 @@ public class VoiceService extends AccessibilityService {
         if (text == null || text.trim().isEmpty()) return;
         lastSpoken = text;
         Trace.log(this, "say: " + text);
+        long estimate = Math.min(9000, 700 + (long) text.length() * 55);
+        speakUntil = System.currentTimeMillis() + estimate;
         try {
             AccessibilityEvent e = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_ANNOUNCEMENT);
             e.getText().add(text);
@@ -468,6 +645,15 @@ public class VoiceService extends AccessibilityService {
             am.sendAccessibilityEvent(e);
         } catch (Throwable t) {
             Trace.log(this, "announce failed: " + t);
+        }
+        if (listening && asr != null) {
+            try { asr.stop(); } catch (Throwable ignored) { }
+            listening = false;
+        }
+        if (sessionActive) {
+            main.removeCallbacksAndMessages(null);
+            main.postDelayed(new Runnable() { @Override public void run() { if (sessionActive) arm(); } }, estimate + 300);
+            main.postDelayed(ticker, 3000);
         }
     }
 

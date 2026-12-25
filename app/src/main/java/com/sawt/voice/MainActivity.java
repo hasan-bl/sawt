@@ -107,6 +107,18 @@ public class MainActivity extends Activity {
             }
         });
 
+        add("أرسل بلا تأكيد: مقفول", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Prefs p = new Prefs(MainActivity.this);
+                boolean next = !p.sendWithoutConfirm();
+                p.sendWithoutConfirm(next);
+                String msg = next ? "صار الإرسال بلا تأكيد" : "رجع التأكيد قبل الإرسال";
+                status.setText(msg);
+                if (VoiceService.I != null) VoiceService.I.announce(msg);
+                ((Button) v).setText(next ? "أرسل بلا تأكيد: مفتوح" : "أرسل بلا تأكيد: مقفول");
+            }
+        });
+
         add("حالة الأذونات", new View.OnClickListener() {
             @Override public void onClick(View v) { status.setText(permissionReport()); }
         });

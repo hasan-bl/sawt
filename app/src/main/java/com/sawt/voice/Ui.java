@@ -243,6 +243,53 @@ public final class Ui {
         return hit != null && click(hit);
     }
 
+    // ------------------------------------------------------------ waiting, for step verification
+
+    private static void sleep(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException ignored) { }
+    }
+
+    /** Waits until the screen really belongs to the package we asked for. */
+    public boolean waitForPackage(String pkg, long timeoutMs) {
+        long end = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < end) {
+            AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+            if (root != null && root.getPackageName() != null && pkg.contentEquals(root.getPackageName())) return true;
+            sleep(200);
+        }
+        return false;
+    }
+
+    public boolean waitForInput(long timeoutMs) {
+        long end = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < end) {
+            if (findEditText() != null) return true;
+            sleep(200);
+        }
+        return false;
+    }
+
+    public boolean waitForText(String text, long timeoutMs) {
+        long end = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < end) {
+            if (findByLabel(text) != null) return true;
+            sleep(200);
+        }
+        return false;
+    }
+
+    public boolean waitForInputEmpty(long timeoutMs) {
+        long end = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < end) {
+            AccessibilityNodeInfo f = findEditText();
+            if (f == null) return false;
+            CharSequence t = f.getText();
+            if (t == null || t.toString().trim().isEmpty()) return true;
+            sleep(250);
+        }
+        return false;
+    }
+
     public boolean pressSearch() {
         for (String label : searchLabels) {
             AccessibilityNodeInfo s = findByLabel(label);
