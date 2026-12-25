@@ -449,6 +449,11 @@ public class VoiceService extends AccessibilityService {
 
     // ------------------------------------------------------------------ speaking
 
+    static void sayFromAsr(String text) {
+        VoiceService svc = I;
+        if (svc != null) svc.announce(text);
+    }
+
     void announce(String text) {
         if (text == null || text.trim().isEmpty()) return;
         lastSpoken = text;

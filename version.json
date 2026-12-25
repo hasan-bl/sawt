@@ -1,6 +1,6 @@
 {
-  "versionCode": 2,
-  "versionName": "1.0.1",
+  "versionCode": 3,
+  "versionName": "1.0.2",
   "size": 9319349,
   "sha256": "a8e8c36bb3038c45232e36b90f627659fb99add52975c699ac50f356060dee21",
   "note": "Asset sha256 is of the APK built from a clean clone of the commit before this one. 1.0.0 ships the 318 MB Vosk model in assets; 1.0.1 and later ship without it and reuse the copy unpacked on first run."

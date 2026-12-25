@@ -179,7 +179,12 @@ public abstract class Asr {
                     AudioRecord rec = null;
                     try {
                         if (model == null) {
+                            File probe = new File(c.getFilesDir(), "model-ar");
+                            if (!new File(probe, ".ok").exists()) {
+                                VoiceService.sayFromAsr("أفكّ نموذج اللغة العربي، أول مرة فقط، ممكن تأخذ دقيقة. استنى شوي.");
+                            }
                             File dir = ModelPack.ensure(c, null);
+                            VoiceService.sayFromAsr("النموذج جاهز.");
                             model = new Model(dir.getAbsolutePath());
                         }
                         int rate = 16000;
