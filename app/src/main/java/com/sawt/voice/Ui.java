@@ -119,11 +119,70 @@ public final class Ui {
     }
 
     public AccessibilityNodeInfo findEditText() {
-        for (AccessibilityNodeInfo n : all()) {
+        List<AccessibilityNodeInfo> all = all();
+        // 1. a real editable field
+        for (AccessibilityNodeInfo n : all) {
             if (!visible(n)) continue;
             if (n.isEditable() || "android.widget.EditText".equals(String.valueOf(n.getClassName()))) return n;
         }
-        return null;
+        // 2. hint or description that names a message box
+        for (AccessibilityNodeInfo n : all) {
+            if (!visible(n)) continue;
+            String s = Arabic.normalize(text(n));
+            if (s.isEmpty()) continue;
+            for (String hint : messageHints) {
+                String h = Arabic.normalize(hint);
+                if (!h.isEmpty() && (s.equals(h) || s.contains(h))) return n;
+            }
+        }
+        // 3. the ids WhatsApp and Telegram use
+        for (AccessibilityNodeInfo n : all) {
+            if (!visible(n)) continue;
+            String id = n.getViewIdResourceName();
+            if (id == null) continue;
+            String low = id.toLowerCase();
+            if (low.endsWith(":id/entry") || low.endsWith(":id/input") || low.contains("message_field")
+                    || low.contains("chat_input") || low.endsWith(":id/edt_message")) return n;
+        }
+        // 4. last resort: a clickable, focusable box in the bottom fifth of the screen
+        int height = android.content.res.Resources.getSystem().getDisplayMetrics().heightPixels;
+        AccessibilityNodeInfo lowest = null;
+        Rect r = new Rect();
+        for (AccessibilityNodeInfo n : all) {
+            if (!visible(n)) continue;
+            if (!n.isClickable() && !n.isFocusable()) continue;
+            n.getBoundsInScreen(r);
+            if (r.top < height * 0.75) continue;
+            if (lowest == null) { lowest = n; continue; }
+            Rect lr = new Rect();
+            lowest.getBoundsInScreen(lr);
+            if (r.top > lr.top) lowest = n;
+        }
+        return lowest;
+    }
+
+    public String currentPackage() {
+        AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+        if (root == null || root.getPackageName() == null) return "";
+        return root.getPackageName().toString();
+    }
+
+    /** Writes the visible tree into the log, so a failed step can be diagnosed from his report. */
+    public void dumpTree(String tag) {
+        StringBuilder sb = new StringBuilder();
+        List<AccessibilityNodeInfo> all = all();
+        for (AccessibilityNodeInfo n : all) {
+            String s = text(n);
+            if (s.isEmpty()) continue;
+            sb.append('[').append(String.valueOf(n.getClassName()).replace("android.widget.", ""));
+            if (n.isClickable()) sb.append('*');
+            if (n.isEditable()) sb.append('E');
+            String id = n.getViewIdResourceName();
+            if (id != null) sb.append('#').append(id.substring(id.indexOf('/') + 1));
+            sb.append("] ").append(s).append(" | ");
+            if (sb.length() > 3500) break;
+        }
+        Trace.log(svc, "tree(" + tag + ") " + all.size() + " nodes: " + sb);
     }
 
     // ------------------------------------------------------------ reading

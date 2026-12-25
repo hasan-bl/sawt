@@ -184,6 +184,16 @@ public abstract class Asr {
                                 VoiceService.sayFromAsr("أفكّ نموذج اللغة العربي، أول مرة فقط، ممكن تأخذ دقيقة. استنى شوي.");
                             }
                             File dir = ModelPack.ensure(c, null);
+                            File am = new File(dir, "am/final.mdl");
+                            File graph = new File(dir, "graph/HCLr.fst");
+                            Trace.log(c, "vosk model dir=" + dir.getAbsolutePath()
+                                    + " am=" + am.exists() + " graph=" + graph.exists()
+                                    + " files=" + (dir.list() == null ? -1 : dir.list().length));
+                            if (!am.exists() || !graph.exists()) {
+                                new File(dir, ".ok").delete();
+                                Trace.log(c, "vosk model incomplete, unpacking again");
+                                dir = ModelPack.ensure(c, null);
+                            }
                             VoiceService.sayFromAsr("النموذج جاهز.");
                             model = new Model(dir.getAbsolutePath());
                         }
@@ -225,7 +235,9 @@ public abstract class Asr {
                         if (text.trim().isEmpty()) sink.onError("ما سمعت شي");
                         else sink.onText(text);
                     } catch (Throwable t) {
-                        sink.onError("تعذّر فوسك: " + t.getClass().getSimpleName());
+                        Trace.log(c, "vosk failed: " + Trace.describe(t));
+                        sink.onError("تعذّر فوسك: " + t.getClass().getSimpleName()
+                                + (t.getMessage() == null ? "" : ": " + t.getMessage()));
                     } finally {
                         if (rec != null) { try { rec.stop(); rec.release(); } catch (Throwable ignored) { } }
                     }

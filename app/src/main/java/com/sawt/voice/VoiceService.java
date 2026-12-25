@@ -67,6 +67,7 @@ public class VoiceService extends AccessibilityService {
     // confirmation state
     private Match pending;
     private long pendingAt;
+    private int confirmAsks;
 
     private String lastSpoken = "";
 
@@ -77,15 +78,46 @@ public class VoiceService extends AccessibilityService {
     private int messageIndex = -1;
     private String readingChat = "";
 
+    private void bootstrap() {
+        if (prefs == null) prefs = new Prefs(this);
+        ensureReady();
+        if (apps == null) apps = new Apps(this);
+        if (ui == null) ui = new Ui(this);
+        if (actions == null) actions = new Actions(this);
+        if (device == null) device = Device.read(this);
+    }
+
+    /** Loads the command table, logging the real reason when it fails instead of failing silently. */
+    private boolean ensureReady() {
+        if (table != null) return true;
+        try {
+            table = new CommandTable(readAsset(this, "commands.json"));
+            Trace.log(this, "table loaded, commands ready");
+            return true;
+        } catch (Throwable t) {
+            Trace.log(this, "table load FAILED: " + Trace.describe(t));
+            return false;
+        }
+    }
+
+    private final java.util.Map<String, Long> lastSaid = new java.util.HashMap<>();
+
+    /** Says a recurring failure at most once a minute, so it cannot flood his ears. */
+    private void announceOnce(String key, String text) {
+        Long last = lastSaid.get(key);
+        long now = System.currentTimeMillis();
+        if (last != null && now - last < 60000) {
+            Trace.log(this, "suppressed repeat: " + text);
+            return;
+        }
+        lastSaid.put(key, now);
+        announce(text);
+    }
+
     @Override public void onServiceConnected() {
         super.onServiceConnected();
         I = this;
-        prefs = new Prefs(this);
-        try { table = new CommandTable(readAsset(this, "commands.json")); } catch (Throwable t) { table = null; }
-        apps = new Apps(this);
-        ui = new Ui(this);
-        actions = new Actions(this);
-        device = Device.read(this);
+        bootstrap();
         postOngoing("قل «اسمع» من الإشعار أو اضغط زر الهيدست");
         if (recordGranted()) ensureForeground();
         else Trace.log(this, "mic permission not granted yet; foreground service not started");
@@ -101,6 +133,7 @@ public class VoiceService extends AccessibilityService {
     @Override public void onInterrupt() { }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        bootstrap();
         if (intent != null && ACTION_LISTEN.equals(intent.getAction())) listen();
         return START_STICKY;
     }
@@ -244,7 +277,11 @@ public class VoiceService extends AccessibilityService {
     // ------------------------------------------------------------------ session
 
     void listen() {
-        if (table == null) { announce("جدول الأوامر ما تحمّل"); return; }
+        if (!ensureReady()) {
+            Trace.log(this, "listen refused: command table unavailable");
+            announceOnce("table", "جدول الأوامر ما تحمّل. السبب مسجل في السجل، أرسله لي.");
+            return;
+        }
         if (!recordGranted()) {
             Trace.log(this, "mic permission not granted; asking");
             announce("لازم تسمح للمايكروفون أول. رح أفتح شاشة أذونات التطبيق. اضغط الأذونات، ثم المايكروفون، ثم السماح، وبعدها ارجع.");
@@ -417,19 +454,29 @@ public class VoiceService extends AccessibilityService {
             return;
         }
         Match m = table.matchWhole(text);
-        if (m == null) { announce("نعم ولا؟"); return; }
-        if (m.id.equals("yes")) {
+        String n = Arabic.normalize(text);
+        boolean yes = (m != null && m.id.equals("yes")) || n.contains("نعم") || n.contains("ارسل") || n.contains("ابعت") || n.contains("اكيد") || n.contains("ايوه");
+        boolean no = (m != null && m.id.equals("no")) || n.contains("لا ترسل") || n.contains("الغ") || n.equals("لا") || n.startsWith("لا ") || n.contains("بلاش") || n.contains("تراجع");
+        if (yes && !no) {
             Match p = pending;
             pending = null;
             Step r = doSend(p.text);
             Trace.log(this, "confirm send ok=" + r.ok + " :: " + r.message);
             announce(r.message);
-        } else if (m.id.equals("no")) {
+            return;
+        }
+        if (no) {
             pending = null;
             announce("ألغيت، ما أرسلت شي");
-        } else {
-            announce("نعم ولا؟");
+            return;
         }
+        if (confirmAsks++ >= 1) {
+            pending = null;
+            announce("ما فهمت جوابك، ألغيت الإرسال");
+            return;
+        }
+        announce("نعم ولا؟");
+        return;
     }
 
     // ------------------------------------------------------------------ execution
@@ -452,11 +499,18 @@ public class VoiceService extends AccessibilityService {
             if (m.target.isEmpty()) return stop("أي تطبيق؟");
             String resolved = apps.resolve(m.target);
             if (resolved == null) return stop("ما لقيت تطبيق اسمه " + m.target);
-            if (!actions.openApp(resolved)) return stop("ما قدرت أفتح " + m.target);
-            if (resolved.startsWith("android.settings.")) return ok("فتحت الإعدادات");
+            if (resolved.startsWith("android.settings.")) {
+                actions.openApp(resolved);
+                return ok("فتحت الإعدادات");
+            }
             String label = apps.labelOf(resolved);
-            boolean arrived = ui.waitForPackage(resolved, 6000);
-            return arrived ? ok("فتحت " + label) : soft("أرسلت الأمر لفتح " + label + " بس الشاشة ما تغيّرت");
+            if (resolved.equals(ui.currentPackage())) return ok(label + " مفتوح قدامك");
+            if (!actions.openApp(resolved)) return stop("ما قدرت أفتح " + label);
+            boolean arrived = ui.waitForPackage(resolved, 8000);
+            if (arrived) return ok("فتحت " + label);
+            if (resolved.equals(ui.currentPackage())) return ok(label + " مفتوح قدامك");
+            ui.dumpTree("open_app " + resolved);
+            return soft("أرسلت الأمر لفتح " + label + " بس الشاشة ما تغيّرت");
         }
 
         if (id.equals("enable_screen_reader")) {
@@ -474,6 +528,7 @@ public class VoiceService extends AccessibilityService {
             if (!prefs.sendWithoutConfirm()) {
                 pending = m;
                 pendingAt = System.currentTimeMillis();
+                confirmAsks = 0;
                 String who = readingChat.isEmpty() ? "الدردشة المفتوحة" : readingChat;
                 return stop("أرسل لـ" + who + ": " + m.text + "؟ قل نعم، أو لا للإلغاء.");
             }
@@ -583,10 +638,12 @@ public class VoiceService extends AccessibilityService {
         long t0 = System.currentTimeMillis();
         if (!ui.pressSearch()) {
             Trace.log(this, "search: no search control");
+            ui.dumpTree("search: no control");
             return stop("ما لقيت زر البحث. قل: اسرد الشجرة، وأرسل السجل، حتى أضبط الأسماء على تطبيقك.");
         }
         if (!ui.waitForInput(3000)) {
             Trace.log(this, "search: no field after " + (System.currentTimeMillis() - t0) + "ms");
+            ui.dumpTree("search: no field");
             return stop("ضغطت البحث بس ما ظهر مربع أكتب فيه");
         }
         AccessibilityNodeInfo field = ui.findEditText();
@@ -596,7 +653,8 @@ public class VoiceService extends AccessibilityService {
         }
         if (!ui.waitForText(what, 5000)) {
             Trace.log(this, "search: no result named " + what);
-            return stop("ما ظهرت نتيجة باسم " + what);
+            ui.dumpTree("search: no result");
+            return stop("ما لقيت جهة اتصال باسم " + what + ". قل الاسم مرة ثانية.");
         }
         AccessibilityNodeInfo hit = ui.findByLabel(what);
         if (hit == null || !ui.click(hit)) {
@@ -604,15 +662,27 @@ public class VoiceService extends AccessibilityService {
             return stop("لقيت " + what + " بس ما قدرت أفتحها");
         }
         boolean chatOpen = ui.waitForInput(5000);
-        readingChat = what;
-        Trace.log(this, "search done in " + (System.currentTimeMillis() - t0) + "ms chatOpen=" + chatOpen);
-        return chatOpen ? ok("فتحت " + what) : soft("فتحت " + what + " بس ما ظهر مربع الرسالة");
+        String title = ui.title();
+        String want = Arabic.normalize(what);
+        String got = Arabic.normalize(title);
+        boolean confirmed = !got.isEmpty() && (got.contains(want) || want.contains(got) || Arabic.similar(got, want));
+        Trace.log(this, "search done in " + (System.currentTimeMillis() - t0) + "ms chatOpen=" + chatOpen
+                + " title=" + title + " confirmed=" + confirmed);
+        if (!confirmed) {
+            ui.dumpTree("search: title mismatch");
+            return stop("لقيت " + what + " بس الاسم اللي انفتح مش مؤكد. ما رح أكمل. قل الاسم مرة ثانية.");
+        }
+        readingChat = title.isEmpty() ? what : title;
+        return chatOpen ? ok("فتحت " + readingChat) : soft("فتحت " + readingChat + " بس ما ظهر مربع الرسالة");
     }
 
     private Step doSend(String text) {
         long t0 = System.currentTimeMillis();
         AccessibilityNodeInfo field = ui.findEditText();
-        if (field == null) return stop("ما لقيت مربع الكتابة، افتح المحادثة أول");
+        if (field == null) {
+            ui.dumpTree("send: no input field");
+            return stop("ما لقيت مربع الكتابة، افتح المحادثة أول");
+        }
         if (!ui.setText(field, text)) return stop("ما قدرت أكتب الرسالة");
         if (!ui.waitForText(text, 3000)) return stop("كتبت الرسالة بس ما ظهرت في المربع");
         if (!ui.pressSend()) return stop("ما لقيت زر الإرسال");
