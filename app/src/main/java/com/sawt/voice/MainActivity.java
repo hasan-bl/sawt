@@ -37,6 +37,13 @@ public class MainActivity extends Activity {
         title.setTextSize(28);
         root.addView(title);
 
+        TextView about = new TextView(this);
+        about.setTextSize(18);
+        about.setText(Net.allowed(this)
+                ? "نسخة التنزيل: النموذج يُنزَّل مرة واحدة"
+                : "نسخة كاملة: النموذج داخل التطبيق، بلا إنترنت");
+        root.addView(about);
+
         status = new TextView(this);
         status.setTextSize(18);
         status.setText(Device.read(this).describe());
