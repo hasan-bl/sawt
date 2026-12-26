@@ -107,6 +107,14 @@ public class MainActivity extends Activity {
             }
         });
 
+        final Button downloadButton = add("نزّل النموذج (٣١٨ ميغا)", new View.OnClickListener() {
+            @Override public void onClick(View v) { startDownload(); }
+        });
+
+        add("تحقق من التحديث", new View.OnClickListener() {
+            @Override public void onClick(View v) { checkForUpdate(); }
+        });
+
         add("أرسل بلا تأكيد: مقفول", new View.OnClickListener() {
             @Override public void onClick(View v) {
                 Prefs p = new Prefs(MainActivity.this);
@@ -124,12 +132,85 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void add(String label, View.OnClickListener l) {
+    private Button add(String label, View.OnClickListener l) {
         Button b = new Button(this);
         b.setText(label);
         b.setTextSize(20);
         b.setOnClickListener(l);
         root.addView(b);
+        return b;
+    }
+
+    private void checkForUpdate() {
+        if (Updater.busy() || ModelDownload.running()) {
+            String msg = "في تنزيل شغال، خلصه أول";
+            status.setText(msg);
+            if (VoiceService.I != null) VoiceService.I.announce(msg);
+            return;
+        }
+        status.setText("أفحص التحديث...");
+        if (VoiceService.I != null) VoiceService.I.announce("أفحص التحديث");
+        Updater.check(this, new Updater.Progress() {
+            private int last = -1;
+            @Override public void say(final String text) {
+                runOnUiThread(new Runnable() { @Override public void run() {
+                    status.setText(text);
+                    if (VoiceService.I != null) VoiceService.I.announce(text);
+                }});
+            }
+            @Override public void percent(final int pct) {
+                runOnUiThread(new Runnable() { @Override public void run() {
+                    status.setText("التنزيل " + pct + " بالمية");
+                    if (pct / 10 != last) {
+                        last = pct / 10;
+                        if (VoiceService.I != null) VoiceService.I.announce("التنزيل " + pct + " بالمية");
+                    }
+                }});
+            }
+            @Override public void done(final boolean ok, final String message) {
+                runOnUiThread(new Runnable() { @Override public void run() {
+                    status.setText(message);
+                    if (VoiceService.I != null) VoiceService.I.announce(message);
+                }});
+            }
+        });
+    }
+
+    private void startDownload() {
+        if (!Net.allowed(this)) {
+            String msg = "هذه النسخة بلا إنترنت. نزّل النسخة الكاملة من صفحة الإصدارات مرة واحدة.";
+            status.setText(msg);
+            if (VoiceService.I != null) VoiceService.I.announce(msg);
+            return;
+        }
+        if (ModelPack.ready(this)) {
+            String msg = "النموذج موجود وجاهز، ما يحتاج تنزيل";
+            status.setText(msg);
+            if (VoiceService.I != null) VoiceService.I.announce(msg);
+            return;
+        }
+        ModelDownload.start(this, new ModelDownload.Progress() {
+            private int lastSaid = -1;
+            @Override public void onProgress(final int percent, long bytes, long total) {
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        status.setText("التنزيل " + percent + " بالمية");
+                        if (percent / 10 != lastSaid) {
+                            lastSaid = percent / 10;
+                            if (VoiceService.I != null) VoiceService.I.announce("التنزيل " + percent + " بالمية");
+                        }
+                    }
+                });
+            }
+            @Override public void onDone(final boolean ok, final String message) {
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        status.setText(message);
+                        if (VoiceService.I != null) VoiceService.I.announce(message);
+                    }
+                });
+            }
+        });
     }
 
     private String permissionReport() {

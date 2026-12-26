@@ -179,8 +179,13 @@ public abstract class Asr {
                     AudioRecord rec = null;
                     try {
                         if (model == null) {
+                            if (!ModelPack.ready(c)) {
+                                VoiceService.sayFromAsr(Net.allowed(c)
+                                        ? "نموذج اللغة مش منزّل. افتح التطبيق واضغط نزّل النموذج، أو قل: نزّل النموذج."
+                                        : "نموذج اللغة مش موجود في هذه النسخة. ثبّت النسخة الكاملة مرة واحدة.");
+                            }
                             File probe = new File(c.getFilesDir(), "model-ar");
-                            if (!new File(probe, ".ok").exists()) {
+                            if (!new File(probe, ".ok").exists() && !ModelPack.ready(c)) {
                                 VoiceService.sayFromAsr("أفكّ نموذج اللغة العربي، أول مرة فقط، ممكن تأخذ دقيقة. استنى شوي.");
                             }
                             File dir = ModelPack.ensure(c, null);

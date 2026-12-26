@@ -125,7 +125,8 @@ public class VoiceService extends AccessibilityService {
         Asr.logLanguageSupport(this);
         showBubble();
         announce("جاهز. اضغط زر الهيدست أو الإشعار لتحكي.");
-        Trace.log(this, "service connected; " + device.describe());
+        Trace.log(this, "service connected; " + device.describe() + "; internet=" + Net.allowed(this)
+                + "; modelReady=" + ModelPack.ready(this));
     }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) { }
@@ -612,6 +613,38 @@ public class VoiceService extends AccessibilityService {
         if (id.equals("back")) { performGlobalAction(GLOBAL_ACTION_BACK); return ok("رجعت"); }
         if (id.equals("home")) { performGlobalAction(GLOBAL_ACTION_HOME); return ok("الرئيسية"); }
         if (id.equals("notifications")) { performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS); return ok("الإشعارات"); }
+
+        if (id.equals("download_model")) {
+            if (!Net.allowed(this)) return stop("هذه النسخة بلا إنترنت. نزّل النسخة الكاملة من صفحة الإصدارات مرة واحدة.");
+            if (ModelPack.ready(this)) return ok("النموذج موجود وجاهز");
+            if (ModelDownload.running()) return ok("التنزيل شغال، بستنى");
+            ModelDownload.start(this, new ModelDownload.Progress() {
+                private int lastSaid = -1;
+                @Override public void onProgress(int percent, long bytes, long total) {
+                    int ten = percent / 10;
+                    if (ten != lastSaid) {
+                        lastSaid = ten;
+                        announce("التنزيل " + percent + " بالمية");
+                    }
+                }
+                @Override public void onDone(boolean ok, String message) { announce(message); }
+            });
+            return ok("بلشت أنزّل النموذج، ٣١٨ ميغابايت. بقول لك النسبة كل عشر بالمية. تقدر تسكتني وتكمل.");
+        }
+
+        if (id.equals("check_update")) {
+            if (!Net.allowed(this)) return stop("هذه النسخة بلا إنترنت. افتح صفحة الإصدارات من المتصفح.");
+            if (Updater.busy() || ModelDownload.running()) return stop("في تنزيل شغال، خلصه أول");
+            Updater.check(this, new Updater.Progress() {
+                private int last = -1;
+                @Override public void say(String text) { announce(text); }
+                @Override public void percent(int percent) {
+                    if (percent / 10 != last) { last = percent / 10; announce("التنزيل " + percent + " بالمية"); }
+                }
+                @Override public void done(boolean ok, String message) { announce(message); }
+            });
+            return ok("أفحص التحديث");
+        }
 
         if (id.equals("help")) {
             return ok("الأوامر: افتح تطبيق. ابحث عن اسم. دوس على اسم زر. اقرا الشاشة. اقرا الدردشات الغير مقروءة. "

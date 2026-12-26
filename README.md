@@ -42,6 +42,13 @@ Sending asks once, reads the message back and waits for «نعم» or «أرسل
 ## Error log
 Every spoken line, including every failure reason, is written to `files/trace.log` with a timestamp, next to the recognised text and the matched intent. «أرسل السجل» opens the system share sheet with the file attached through `TraceProvider` (authority `com.sawt.voice.trace`, not exported, read only, that one file). Without INTERNET permission the log never leaves the phone on its own.
 
+## Two builds
+- **Full** (`./build.sh 6 1.2.0 yes out.apk no`): the 318 MB model inside, **no INTERNET permission**. For a first install on a slow or unreliable connection this is the only one that never needs the network.
+- **Download** (`./build.sh 6 1.2.0 no out.apk yes`): 9 MB, **with INTERNET permission**, fetches the model once into app storage with HTTP Range resume, checks its sha256 before unpacking, and can also check for and install app updates. This one can reach the network, and that is the price of it.
+
+## Updates
+«تحقق من التحديث» reads `version.json` from the repository over HTTPS, compares versionCode, downloads the new APK with resume, verifies its sha256, then opens the installer after checking `canRequestPackageInstalls`. Only the download build can do this; the full build says so in Arabic and offers the releases page instead.
+
 ## Build
 No Gradle: aapt2 → javac (JDK 21, source/target 17) → d8 → zip assets and libs → zipalign → apksigner. compileSdk 36, targetSdk 36, minSdk 29, arm64-v8a only.
 
