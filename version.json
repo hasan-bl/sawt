@@ -1,8 +1,8 @@
 {
-  "versionCode": 5,
-  "versionName": "1.1.1",
-  "size": 342574070,
-  "sha256": "93b0c72d3b05c25d8e8bb385d77ffebc0be0a96fa402aa719a9cae12c6d987dc",
-  "note": "Asset sha256 is of the APK built from a clean clone of the commit before this one. 1.0.0 ships the 318 MB Vosk model in assets; 1.0.1 and later ship without it and reuse the copy unpacked on first run.",
-  "url": "https://github.com/hasan-bl/sawt/releases/download/v1.1.1/Sawt-1.1.1.apk"
+  "versionCode": 6,
+  "versionName": "1.2.0-تنزيل",
+  "size": 9352117,
+  "sha256": "04e000327ef5fcd55c558cebbfd2f2e7b894f7673666718fa593e1ee43f07166",
+  "note": "Default is the download build (9 MB, INTERNET permission, model fetched once). The full build carries the model and has no INTERNET permission.",
+  "url": "https://github.com/hasan-bl/sawt/releases/download/v1.2.0/Sawt-1.2.0-dl.apk"
 }
